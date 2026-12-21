@@ -1,0 +1,16 @@
+/* YuNet 2023mar, OpenCV Zoo (MIT). Anonymous face boxes, not identification.
+   Model mirror: https://huggingface.co/pollen-robotics/face_detection_yunet_2023mar
+   Architecture: 640x640 BGR float32, 3 anchor strides. No face embeddings retained. */
+const CROWD_FACE=(()=>{
+const N=640,CDN='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/',MODEL='https://huggingface.co/pollen-robotics/face_detection_yunet_2023mar/resolve/cae5105442f526e640c80d47b86e1e492e9dd08a/face_detection_yunet_2023mar.onnx';
+let session=null,pending=null;
+function iou(a,b){const [x,y,w,h]=a,[X,Y,W,H]=b;const inter=Math.max(0,Math.min(x+w,X+W)-Math.max(x,X))*Math.max(0,Math.min(y+h,Y+H)-Math.max(y,Y));return inter/(w*h+W*H-inter||1)}
+function nms(hits){let unique=[];for(const hit of hits.slice().sort((a,b)=>b.score-a.score)){if(!unique.some(q=>iou(q.bbox,hit.bbox)>.30))unique.push(hit);if(unique.length>=500)break}return unique}
+function decode(out,ratio,w,h,threshold=.72){let hits=[];for(const stride of [8,16,32]){const cls=out['cls_'+stride]?.data,obj=out['obj_'+stride]?.data,box=out['bbox_'+stride]?.data,cols=N/stride;if(!cls||!obj||!box||cls.length!==cols*cols||obj.length!==cls.length||box.length!==cls.length*4)throw Error('YuNet model chiqishi mos emas');
+for(let i=0;i<cls.length;i++){const score=Math.sqrt(Math.max(0,Math.min(1,cls[i]))*Math.max(0,Math.min(1,obj[i])));if(!Number.isFinite(score)||score<threshold)continue;const k=i*4,cx=(i%cols+box[k])*stride/ratio,cy=(Math.floor(i/cols)+box[k+1])*stride/ratio,bw=Math.exp(box[k+2])*stride/ratio,bh=Math.exp(box[k+3])*stride/ratio;if(![cx,cy,bw,bh].every(Number.isFinite)||cx<0||cy<0||cx>w||cy>h||bw<4||bh<4||bw>w*1.3||bh>h*1.3)continue;const x=Math.max(0,cx-bw/2),y=Math.max(0,cy-bh/2),right=Math.min(w,cx+bw/2),bottom=Math.min(h,cy+bh/2);if(right-x<4||bottom-y<4)continue;hits.push({bbox:[x,y,right-x,bottom-y],score,face:true,class:'person'})}}
+return nms(hits)}
+async function load(){if(session)return session;if(pending)return pending;pending=(async()=>{if(!window.ort)await script(CDN+'ort.min.js');window.ort.env.wasm.wasmPaths=CDN;window.ort.env.wasm.numThreads=1;session=await window.ort.InferenceSession.create(MODEL,{executionProviders:['wasm'],graphOptimizationLevel:'all'});return session})().finally(()=>pending=null);return pending}
+async function estimateFaces(src,options={}){const sess=await load(),w=src.width,h=src.height;if(!w||!h)throw Error('Empty frame');const ratio=Math.min(N/w,N/h),c=document.createElement('canvas');c.width=c.height=N;const cx=c.getContext('2d',{willReadFrequently:true});cx.fillStyle='#000';cx.fillRect(0,0,N,N);cx.drawImage(src,0,0,w,h,0,0,Math.round(w*ratio),Math.round(h*ratio));const d=cx.getImageData(0,0,N,N).data,plane=N*N,arr=new Float32Array(plane*3);for(let i=0,j=0;i<plane;i++,j+=4){arr[i]=d[j+2];arr[plane+i]=d[j+1];arr[2*plane+i]=d[j]}
+const tensor=new window.ort.Tensor('float32',arr,[1,3,N,N]);let result;try{result=await sess.run({[sess.inputNames[0]]:tensor});return decode(result,ratio,w,h,options.threshold??.72).map(x=>{const [a,b,c,d]=x.bbox;return {score:x.score,box:{xMin:a,yMin:b,xMax:a+c,yMax:b+d,width:c,height:d}}})}finally{tensor.dispose?.();if(result)Object.values(result).forEach(t=>t.dispose?.())}}
+return {load,estimateFaces,decode,nms};
+})();
