@@ -18,7 +18,7 @@ globalThis.__testQuery={
  })
 };
 const source=readFileSync('app/api/[...path]/route.ts','utf8')
- .replace('import { authClient, identity } from "../../../lib/auth";','const {authClient,identity}=globalThis.__testAuth;')
+ .replace('import { authClient, identity } from "../../../lib/auth";','const {identity}=globalThis.__testAuth; const authClient=()=>globalThis.__testAuth.authClient();')
  .replace('import { batch, databaseUrl, query, type SqlValue } from "../../../lib/database";','const {batch,databaseUrl,query}=globalThis.__testQuery; type SqlValue=string|number|null;')
  .replace('const E=process.env;','const E=globalThis.__testEnv;');
 const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
@@ -36,6 +36,19 @@ async function call(path,user=null,body,expected=200){
 }
 assert.equal((await call('health')).database,'PostgreSQL');
 assert.equal((await call('me')).signed_in,false);await call('admin',null,undefined,401);await call('register',null,{display_name:'Guest'},401);
+await call('auth/request',null,{email:'alice@example.test'},503);
+let requestedEmail;
+globalThis.__testAuth.authClient=async()=>({auth:{
+ signInWithOtp:async({email})=>{requestedEmail=email;return {error:null};},
+ verifyOtp:async({email,token,type})=>({error:email===requestedEmail&&token==='123456'&&type==='email'?null:{status:400}}),
+ signOut:async({scope})=>({error:scope==='local'?null:{status:400}})
+}});
+await call('auth/request',null,{email:'bad email'},400);
+await call('auth/request',null,{email:'Alice@EXAMPLE.test'});
+assert.equal(requestedEmail,'alice@example.test');
+await call('auth/verify',null,{email:requestedEmail,token:'000000'},400);
+await call('auth/verify',null,{email:requestedEmail,token:'123456'});
+await call('auth/signout',null,{});
 for(const [u,name] of [[alice,'Alice'],[bob,'Bob'],[admin,'Test Admin']])await call('register',u,{display_name:name});
 await call('admin',alice,undefined,403);
 let org=(await call('organizations',alice,{name:'Synthetic test organization'},201)).id;
