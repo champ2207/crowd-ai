@@ -1,17 +1,40 @@
-import {DatabaseSync} from 'node:sqlite';
+import {PGlite} from '@electric-sql/pglite';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
-const sql=new DatabaseSync(':memory:');sql.exec('PRAGMA foreign_keys=ON');sql.exec(readFileSync('drizzle/0000_crowd_backend.sql','utf8'));
-class Stmt {constructor(q,args=[]){this.q=q;this.args=args}bind(...args){return new Stmt(this.q,args)}async first(){return sql.prepare(this.q).get(...this.args)||null}async all(){return {results:sql.prepare(this.q).all(...this.args)}}async run(){let r=sql.prepare(this.q).run(...this.args);return {meta:{changes:r.changes}}}}
-globalThis.__testEnv={DB:{prepare:q=>new Stmt(q),batch:async ss=>{sql.exec('BEGIN');try{const r=[];for(const s of ss)r.push(await s.run());sql.exec('COMMIT');return r}catch(e){sql.exec('ROLLBACK');throw e}}},ADMIN_EMAIL:'admin@example.test'};
-const source=readFileSync('app/api/[...path]/route.ts','utf8').replace('import { env } from "cloudflare:workers";','const env=globalThis.__testEnv;');
+const sql=new PGlite();
+await sql.exec(readFileSync('supabase/migrations/20261222000000_crowd.sql','utf8'));
+const {parameters}=await import('../lib/database.ts');
+globalThis.__testEnv={DATABASE_URL:'test',ADMIN_EMAIL:'admin@example.test'};
+const identities=new WeakMap();
+globalThis.__testAuth={identity:async req=>{
+ const user=identities.get(req);return user?{...user,admin:user.email===globalThis.__testEnv.ADMIN_EMAIL}:null;
+},authClient:async()=>null};
+globalThis.__testQuery={
+ databaseUrl:()=>globalThis.__testEnv.DATABASE_URL,
+ query:async(text,...values)=>{const result=await sql.query(parameters(text),values);return {rows:result.rows,count:result.affectedRows};},
+ batch:async statements=>sql.transaction(async transaction=>{
+  for(const [text,values] of statements)await transaction.query(parameters(text),values);
+ })
+};
+const source=readFileSync('app/api/[...path]/route.ts','utf8')
+ .replace('import { authClient, identity } from "../../../lib/auth";','const {authClient,identity}=globalThis.__testAuth;')
+ .replace('import { batch, databaseUrl, query, type SqlValue } from "../../../lib/database";','const {batch,databaseUrl,query}=globalThis.__testQuery; type SqlValue=string|number|null;')
+ .replace('const E=process.env;','const E=globalThis.__testEnv;');
 const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {GET,POST}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'));
 const alice={id:'alice',email:'alice@example.test'},bob={id:'bob',email:'bob@example.test'},admin={id:'admin',email:'admin@example.test'};
 let count=0;
-async function call(path,user=null,body,expected=200){let headers={};if(user){headers['oai-authenticated-user-id']=user.id;headers['oai-authenticated-user-email']=user.email}if(body!==undefined)headers['content-type']='application/json';let req=new Request('https://example.test/api/'+path,{method:body===undefined?'GET':'POST',headers,...(body===undefined?{}:{body:JSON.stringify(body)})});let res=await (body===undefined?GET:POST)(req);let data=await res.json();assert.equal(res.status,expected,path+' '+JSON.stringify(data));count++;return data}
-assert.equal((await call('health')).database,'D1');
+async function call(path,user=null,body,expected=200){
+ const headers={};
+ if(body!==undefined)headers['content-type']='application/json';
+ const req=new Request('https://example.test/api/'+path,{method:body===undefined?'GET':'POST',headers,...(body===undefined?{}:{body:JSON.stringify(body)})});
+ if(user)identities.set(req,user);
+ const res=await (body===undefined?GET:POST)(req),json=await res.json();
+ assert.equal(res.status,expected,path+' '+JSON.stringify(json));count++;
+ return json;
+}
+assert.equal((await call('health')).database,'PostgreSQL');
 assert.equal((await call('me')).signed_in,false);await call('admin',null,undefined,401);await call('register',null,{display_name:'Guest'},401);
 for(const [u,name] of [[alice,'Alice'],[bob,'Bob'],[admin,'Test Admin']])await call('register',u,{display_name:name});
 await call('admin',alice,undefined,403);
@@ -29,8 +52,8 @@ await call('admin/decision',admin,{id:sub,kind:'subscription',status:'approved'}
 assert.equal((await call('subscriptions',alice)).rows[0].status,'approved');
 await call('partnerships',alice,{organization_id:org,organization_name:'Test',venue_kind:'Park',sources:12,goal:'Anonymous test'},201);
 await call('admin/catalog',admin,{init:true});
-assert.equal(sql.prepare('SELECT COUNT(*) n FROM plans').get().n,3);
-assert.equal(sql.prepare('SELECT COUNT(*) n FROM statistics').get().n,5);
+assert.equal((await sql.query('SELECT COUNT(*)::int n FROM crowd.plans')).rows[0].n,3);
+assert.equal((await sql.query('SELECT COUNT(*)::int n FROM crowd.statistics')).rows[0].n,5);
 await call('admin/catalog',admin,{id:'municipal',monthly_uzs:12300000});assert.equal((await call('public')).plans.find(p=>p.id==='municipal').monthly_uzs,12300000);
 await call('ai',alice,{question:'Summarize',language:'uz',organization_id:org},503);
 globalThis.__testEnv.OPENAI_API_KEY='TEST_ONLY_MOCK';
@@ -108,3 +131,5 @@ assert.ok(cv.schedule(3).at(-1)<3);assert.throws(()=>cv.schedule(Infinity));
 let vs=cv.summary([{time:0,count:3},{time:1,count:3},{time:2,count:5},{time:3,count:1}]);
 assert.equal(vs.frames,4);assert.equal(vs.min,1);assert.equal(vs.max,5);assert.equal(vs.average,3);assert.equal(vs.peak_time,2);assert.equal(cv.summary([]).max,null);
 console.log('Video: chronological sample schedule and occupancy summary checks passed.');
+
+await sql.close();

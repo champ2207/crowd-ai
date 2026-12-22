@@ -28,7 +28,16 @@ npm run dev
 npm run build
 ```
 
-Backend uchun `DB` D1 binding va `drizzle/0000_crowd_backend.sql` migratsiyasi kerak. Platforma identifikatsiyasi hosting muhitiga bog‘liq; lokal ishlab chiqishda haqiqiy foydalanuvchi autentifikatsiyasi avtomatik yoqilmaydi. Ishlab chiqarishda ruxsatli identity provider/gateway, haqiqiy DB konfiguratsiyasi va server sirlari talab qilinadi. `OPENAI_API_KEY`, `ADMIN_EMAIL` kodga yozilmaydi. Hosting manifestidagi ishlab chiqarish Site identifikatori eksportdan chiqarilgan.
+Vercel Preview Next.js’ni Node.js muhitida ishga tushiradi. Supabase’dagi yangi PostgreSQL bazasiga [migratsiyani](supabase/migrations/20261222000000_crowd.sql) qo‘llang. U ilova jadvallarini `crowd` sxemasida yaratadi. Vercel Preview muhitida yoki lokal `.env.local` faylida quyidagi qiymatlar ishlatiladi.
+
+| O‘zgaruvchi | Vazifasi |
+|---|---|
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Supabase Auth loyihasi va publishable kalit. |
+| `POSTGRES_URL` yoki `DATABASE_URL` | PostgreSQL ulanish manzili. Vercel uchun Supabase transaction pooler manzilidan foydalaning. |
+| `ADMIN_EMAIL` | Preview admini sifatida kiradigan tasdiqlangan email. |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | Server yordamchisi uchun ixtiyoriy kalit va model. |
+
+Supabase Auth’da **Confirm sign up** va **Magic link / OTP** email shablonlariga `{{ .Token }}` qo‘ying. Kabinet email orqali yuborilgan kodni qabul qiladi. Preview uchun admin va operator akkauntlaridan foydalaning. `npm test` test ma’lumotlari bilan PostgreSQL API shartnomalarini tekshiradi. Mavjud D1 yozuvlarini import qilish va eski foydalanuvchi identifikatorlarini Supabase akkauntlariga bog‘lash alohida migratsiya talab qiladi.
 
 ## Tuzilishi
 
